@@ -1,88 +1,190 @@
-# Roadmap
+# Behavision plan (December 2026)
 
-The lab deliverable comes first. The product work only starts after the four
-ITI videos are processed and checked.
+Goal: point Behavision at a folder of videos and get trustworthy results,
+with no manual babysitting, for any number of videos, now and when new ones
+arrive. The lab uses it first; the same system is the portfolio piece.
 
-## Phase 0: finish and check the four videos
+Done by **December 31**. Budget: zero (SeaWulf, Colab, Kaggle, the Mac, free
+hosting).
 
-- Process D168, D196, D203 and D303 (D303 is done locally). Each video gets
-  `annotated.mp4`, `review/` and per-bout results.
-- Check correctness on each video:
-  - Watch every inactive bout in the review page and confirm the mouse is
-    actually still (not grooming, not hidden).
-  - Hand-label two 5-minute windows per video (one calm, one busy) and compare
-    them frame by frame with the pipeline.
-  - List every untracked or uncertain stretch and the reason for it (buried in
-    nesting, out of view, etc.).
-- Combine the results with `behavision-combine` and share them with the lab.
+## 1. What the finished product does
 
-**Exit criterion:** the lab agrees the bouts match what they see in the video.
+```
+behavision batch /path/to/videos --cohort iti_homecage
+```
 
-## Phase 1: evaluation
+1. Finds every video in the folder and fingerprints it (size + hash of the
+   first and last MB). Videos already done are skipped; new ones are queued.
+2. Tracks each new video on the chosen backend (Mac, SeaWulf, Colab/Kaggle
+   worker). Tracking is the only GPU step and resumes after a crash.
+3. Analyzes every video of the cohort with one shared calibration, so
+   "inactive" means the same thing for every mouse. Analysis is CPU-only and
+   takes seconds, so it is redone whenever the cohort grows.
+4. Runs quality checks on every video. A failed check triggers the repair
+   loop (section 3), which reruns only what is needed.
+5. Writes the cohort report (tables, plots, review pages, annotated videos)
+   and asks a human about anything it could not fix.
 
-- Build a ground-truth set of 30–60 minutes of labeled video across mice, with
-  a short labeling guide so that labels are consistent.
-- Measure:
-  - Frame-level precision, recall and F1 for "inactive".
-  - Bout-level matching (IoU ≥ 0.5) and onset/offset error in seconds.
-  - Total inactive time per video, compared with the labels.
-  - Agreement between two human labelers, as the ceiling.
-- Run ablations: SAM2 model size, motion threshold, minimum bout length,
-  mask dilation, and re-detection settings.
-- Write up a failure analysis with example clips.
-- `behavision-eval` command and a tracked results table, so any change to the
-  pipeline is compared against the same labels.
+`behavision batch ... --watch` keeps doing this as new videos land in the
+folder.
 
-## Phase 2: inference and systems
+The same operations are available through the CLI, an MCP server (for Claude
+and other assistants) and a web UI. All three call one service layer, so they
+can never disagree.
 
-The method stays the same (see the quality rule below). Only changes that leave
-the output unchanged are allowed.
+## 2. Architecture
 
-- `torch.inference_mode`, and splitting a video into segments that run on
-  several GPUs at once.
-- bfloat16 on A100/L4/A10G, accepted only if the Phase 1 metrics don't change.
-- Benchmarks of throughput (video-minutes per GPU-hour) on the T4 (Colab,
-  Kaggle), A100 (SeaWulf) and Mac MPS.
-- One job runner with interchangeable backends (local, Slurm, Colab, Kaggle):
-  the same command submits a batch, tracks progress, resumes after a failure
-  and collects results, wherever it runs.
-- Docker image published free on GitHub Container Registry; the Slurm side
-  can run it through Apptainer.
-- Continuous integration on GitHub Actions: tests plus a short CPU smoke run
-  on a tiny public clip.
-- Public demo with no paid servers:
-  - "Open in Colab" notebook that runs the pipeline on the user's own GPU
-    session.
-  - Hugging Face Space (free CPU) that browses precomputed results on public
-    clips.
-  - Project page on GitHub Pages with metrics, benchmarks and example clips.
+```
+               CLI          MCP server         Web UI (FastAPI + React)
+                 \              |                 /
+                  ----- service layer (jobs, results, labels) -----
+                 /              |                 \
+        pipeline core     repair loop          job store (SQLite)
+   (DINO + SAM2 tracking,  (checks, actions,       |
+    analysis, reports)      agent, trace)      backends: local | slurm |
+                                                         colab/kaggle worker
+```
 
-**Budget: zero.** Everything runs on SeaWulf, Colab, Kaggle, the Mac and free
-hosting.
+- **Job store:** one SQLite file next to the results. Each video has status
+  (`queued, tracking, tracked, analyzed, needs_review, done, failed`),
+  attempts, config version and timestamps.
+- **Backends:** local runs a subprocess; Slurm submits array jobs and polls
+  `sacct`; Colab/Kaggle are pull workers that claim jobs from a queue folder on
+  Drive, so a free notebook can join the batch at any time.
+- **Cohort:** a config file plus its videos (same rig, camera, species). The
+  shared calibration and the quality baselines are computed per cohort.
 
-## Phase 3: generalize
+## 3. The repair loop (harness + agent)
 
-- Describe each use case in config only: object prompt, measurement (motion,
-  speed, position, distance to a region) and event rule ("below X for Y s").
-- Second domain on public data: stopped vehicles (for example "car stopped for
-  more than 30 s in a marked zone"). It gets its own small labeled set and the
-  same metrics.
-- Goal: adding a domain needs a new config file and labels, not code changes.
+"If results are not good, rerun with feedback until they are good" needs
+three things: a definition of *good*, a fixed set of fixes, and a referee the
+fixer cannot influence.
 
-## Phase 4: agents
+### 3.1 Checks (the referee, deterministic, not editable by the agent)
 
-- MCP server for asking questions about results ("compare inactivity in the
-  last 10 minutes across all mice").
-- Setup agent: from a plain-language description and a few sample frames, it
-  drafts the config, runs a preview, checks it against a few labels and
-  iterates.
-- Evaluation suite for the setup agent: a set of tasks (domain, description,
-  labels) and a score for how often the agent's config meets the target
-  metrics.
+| Check | Fails when | Evidence saved |
+|---|---|---|
+| Tracking coverage | tracked fraction < 97% or a gap > 30 s | gap list, frames |
+| Mask sanity | area far outside the cohort range, mask on cable/bedding | contact sheet of masks |
+| Out of arena | mouse centroid outside the cage zone | time ranges, frames |
+| Calibration | video threshold is an outlier vs the cohort; no clear still mode | motion histogram |
+| Bout plausibility | inactive bouts with motion far above the cohort's still level | bout clips |
+| Detection | chunk with no detection or low confidence | frames |
+| Human labels | disagreement with labeled bouts (when labels exist) | clip list |
 
-## Rules
+### 3.2 Actions (a fixed, typed list; the agent can only pick from these)
+
+- `retrack(chunks, redetect_stride, max_recoveries)`: re-run SAM2 on bad
+  chunks only.
+- `set_prompt(text)` / `add_exclude_region(box)`: fix detections that land on
+  the cable or bedding.
+- `set_arena(polygon)`: mark time outside the cage as its own state.
+- `use_cohort_threshold()`: shared calibration instead of a per-video one.
+- `mark_unusable(range, reason)`: record honestly what cannot be fixed.
+- `ask_human(question, evidence)`: stop and escalate.
+
+The method itself (Grounding DINO + SAM2) is never changed by the loop.
+
+### 3.3 Loop
+
+```
+run -> checks -> all pass? -> done
+          | no
+     diagnose (rules first; LLM only for unclear cases, with images)
+          -> pick action -> apply to a versioned config override
+          -> rerun the cheapest stage that is affected
+          -> checks again -> better? keep : revert
+     stop after 3 rounds or the GPU budget -> ask_human
+```
+
+Every step is written to a trace (`trace.jsonl`: check results, evidence,
+chosen action, reason, cost, outcome). The UI shows it as a timeline.
+
+### 3.4 The LLM
+
+- Rules handle the common cases with no model at all.
+- For unclear cases, a vision model reads the check report plus contact
+  sheets and picks an action. Default: local Ollama (Qwen2.5-VL 7B) on the
+  Mac, so lab video never leaves the machine and nothing costs money. Claude
+  can be plugged in through the same interface if the PI approves sending
+  frames to it.
+- The action space is small and typed, so a small local model is enough.
+
+### 3.5 Human feedback
+
+On the review page, each bout clip gets *correct / wrong* buttons. Each click
+is stored as a label. Labels feed the checks (3.1), the evaluation (section 5)
+and the calibration. This is the feedback loop that makes the results better
+over time.
+
+## 4. MCP server
+
+Rewrite `src/behavision/mcp/server.py` (now tied to the old NOR pipeline) on
+top of the service layer.
+
+- **Tools:** `submit_batch(path, cohort)`, `batch_status(batch)`,
+  `video_summary(video)`, `list_bouts(filters)`, `get_checks(video)`,
+  `get_frames(video, times)` (returns images), `compare(group_a, group_b)`,
+  `label_bout(bout, verdict)`, `rerun(video, action)`.
+- **Resources:** cohort configs, the cohort report, the config schema.
+- **Clients:** Claude Desktop / Claude Code, and the local Ollama chat
+  (`scripts/behavision_chat.py`).
+- The repair agent calls the same tools, so MCP is the single interface for
+  people and agents.
+
+Example: "Which mice had less than 1% inactive time, and show me their
+longest bout." The assistant calls `list_bouts`, then `get_frames`.
+
+## 5. Evaluation
+
+- **Ground truth:** about 40 minutes of labeled video across at least 4 mice,
+  collected through the review page buttons plus a few fully labeled 5-minute
+  windows.
+- **Pipeline metrics:** frame-level F1 for inactive, bout-level matching
+  (IoU ≥ 0.5), onset/offset error, total inactive time error.
+- **Agent benchmark (fault injection):** take good runs and break them on
+  purpose: wrong prompt, cable not excluded, per-video threshold on an active
+  mouse, dropped chunks, mouse out of the cage. Measure how often the loop
+  detects the fault, how often it fixes it, rounds and GPU minutes used, and
+  false alarms on clean videos.
+- **Regression gate:** `behavision eval` runs in CI on a small public clip and
+  locally on the labeled set; a change that lowers a metric fails.
+
+## 6. Web UI
+
+FastAPI backend (same service layer) + React frontend, run locally; a
+read-only demo with public clips on a free Hugging Face Space.
+
+Pages:
+1. **Batches:** add a folder, see progress per video and per backend.
+2. **Cohort:** summary table, per-mouse plots, export CSV.
+3. **Video:** annotated video player synced with the timeline; bouts listed.
+4. **Review:** bout clips with correct/wrong buttons (labels).
+5. **Repair trace:** what failed, what the agent did, before/after.
+
+## 7. Schedule
+
+| Dates | Deliverable |
+|---|---|
+| Dec 9–12 | Service layer, job store, `behavision batch` with local and Slurm backends, skip/resume, cohort calibration |
+| Dec 13–15 | Colab/Kaggle pull worker; checks (3.1) with evidence; arena zone; start the full lab batch |
+| Dec 16–19 | Repair loop with rules and actions, trace; review-page labels; MCP server rewrite |
+| Dec 20–22 | LLM diagnosis (Ollama); fault-injection benchmark; evaluation on labels |
+| Dec 23–27 | Web UI (5 pages) |
+| Dec 28–31 | Docker, CI, docs, demo video, write-up with metrics; lab results delivered |
+
+Compute runs in parallel the whole time. Tracking takes about 5.5 h per video
+on a free T4, so roughly 15–25 videos a week across Colab, Kaggle and the
+Mac, more if SeaWulf jobs start. Start the batch by Dec 15.
+
+Out of scope for December: a second domain (vehicles). It becomes the January
+"generalization" follow-up.
+
+## 8. Rules
 
 - **Quality over speed.** Keep Grounding DINO + SAM2. No faster method that
   changes results.
-- **Data.** Lab videos and results stay private unless the PI approves. Public
-  demos use public data.
+- **Data.** Lab videos stay private unless the PI approves. Frames go to a
+  cloud model only with PI approval; default is local.
+- **No silent failures.** Every video ends as `done`, `needs_review` (with a
+  reason) or `failed` (with an error).
