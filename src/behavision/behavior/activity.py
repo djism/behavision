@@ -168,17 +168,32 @@ def sensitivity(motion, uncertain, times, frames, fps: float, threshold: float, 
     return pd.DataFrame(rows)
 
 
-def analyze(tracking: pd.DataFrame, fps: float, config: dict) -> dict:
-    """Return timeline, bouts, summary, and sensitivity tables for one video."""
+def video_motion(tracking: pd.DataFrame, config: dict) -> dict:
+    """Calibrated per-frame motion and uncertain flags for one tracked video."""
     cfg = config["activity"]
     tracking = tracking.sort_values("frame").reset_index(drop=True)
     delta, noise = calibrate_delta(tracking, cfg["noise_multiplier"])
     motion = motion_fraction(tracking, delta, cfg["smoothing_frames"])
     uncertain = uncertain_frames(tracking, motion, cfg["area_ratio_bounds"])
-    if cfg["motion_threshold"] == "auto":
-        threshold = otsu_threshold(motion[~uncertain], cfg["motion_threshold_bounds"])
+    return {"tracking": tracking, "motion": motion, "uncertain": uncertain, "delta": delta, "noise": noise}
+
+
+def analyze(tracking: pd.DataFrame, fps: float, config: dict, cohort_threshold: float | None = None) -> dict:
+    """Return timeline, bouts, summary, and sensitivity tables for one video.
+
+    ``cohort_threshold`` (from :func:`behavision.batch.cohort.cohort_threshold`)
+    overrides the per-video threshold, so every video of a cohort is judged by
+    the same definition of still.
+    """
+    cfg = config["activity"]
+    m = video_motion(tracking, config)
+    tracking, motion, uncertain, delta, noise = m["tracking"], m["motion"], m["uncertain"], m["delta"], m["noise"]
+    if cohort_threshold is not None:
+        threshold, source = float(cohort_threshold), "cohort"
+    elif cfg["motion_threshold"] == "auto":
+        threshold, source = otsu_threshold(motion[~uncertain], cfg["motion_threshold_bounds"]), "otsu"
     else:
-        threshold = float(cfg["motion_threshold"])
+        threshold, source = float(cfg["motion_threshold"]), "config"
     frames = tracking["frame"].to_numpy()
     times = tracking["time_s"].to_numpy()
     states = frame_states(motion, uncertain, fps, threshold, cfg["min_bout_s"])
@@ -187,7 +202,7 @@ def analyze(tracking: pd.DataFrame, fps: float, config: dict) -> dict:
     summary["calibration"] = {
         "background_noise_p99": noise, "pixel_delta": delta,
         "motion_threshold": round(threshold, 5),
-        "motion_threshold_source": "otsu" if cfg["motion_threshold"] == "auto" else "config",
+        "motion_threshold_source": source,
         "min_bout_s": cfg["min_bout_s"],
     }
     timeline = pd.DataFrame({"frame": frames, "time_s": times.round(3), "state": states,

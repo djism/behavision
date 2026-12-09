@@ -57,6 +57,32 @@ optional ~10 minute spot check of 30 sampled clips.
 `behavision-combine RESULTS_ROOT` writes `all_videos_summary.csv` (one row per
 video) and `all_bouts.csv` (all bouts, tagged by video).
 
+## Run a folder of videos (batch)
+
+```bash
+behavision-batch run    VIDEOS RESULTS --config configs/iti_homecage.yaml   # everything, one machine
+behavision-batch status VIDEOS RESULTS                                      # what is done / running / failed
+```
+
+`run` is `work` (track every new video; GPU), then `analyze` (one shared
+threshold for all tracked videos, then every video re-analyzed; seconds), then
+`report` (review pages and annotated videos for videos whose analysis
+changed). Run the same command again when new videos arrive: finished videos
+are skipped, interrupted ones resume, and the shared threshold is recomputed
+with the new videos included.
+
+- The results folder is the only state. `RESULTS/<video name>/` holds the
+  usual per-video outputs plus `claim.json` (a worker is on it),
+  `error.json` (failed attempts) and `fingerprint.json` (which file was
+  tracked). `RESULTS/cohort.json` records the shared threshold and lists
+  videos whose own threshold would differ by more than 2x.
+- Several GPUs or machines: start one `behavision-batch work` per GPU on the
+  same folders, then run `analyze` and `report` once at the end. When the
+  machines only share a synced drive (Colab, Kaggle), give each worker its own
+  share with `--shard i/n` so no two pick the same video.
+- A video that fails twice is marked `failed` with the error in `error.json`;
+  the batch carries on with the others.
+
 ## Run locally
 
 Apple-silicon GPU (MPS) tracking ran at about 0.7 frames/s in testing (about

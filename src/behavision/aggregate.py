@@ -38,13 +38,17 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Combine per-video inactivity results.")
     parser.add_argument("root", type=Path, help="Directory containing one output directory per video")
     args = parser.parse_args(argv)
-    summaries, bouts, missing = combine(args.root)
-    summaries.to_csv(args.root / "all_videos_summary.csv", index=False)
-    bouts.to_csv(args.root / "all_bouts.csv", index=False)
-    print(f"Combined {len(summaries)} videos and {len(bouts)} bouts into {args.root}")
+    missing = write_combined(args.root, *combine(args.root))
+    return 1 if missing else 0
+
+
+def write_combined(root: Path, summaries: pd.DataFrame, bouts: pd.DataFrame, missing: list[str]) -> list[str]:
+    summaries.to_csv(root / "all_videos_summary.csv", index=False)
+    bouts.to_csv(root / "all_bouts.csv", index=False)
+    print(f"Combined {len(summaries)} videos and {len(bouts)} bouts into {root}")
     if missing:
         print("Not finished (no summary.json): " + ", ".join(missing))
-    return 1 if missing else 0
+    return missing
 
 
 if __name__ == "__main__":

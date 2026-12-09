@@ -47,6 +47,75 @@ def tracking_settings(config: dict, start_s, end_s) -> dict:
             "start_s": start_s, "end_s": end_s}
 
 
+class SettingsMismatch(RuntimeError):
+    """The output directory holds tracking made with different settings."""
+
+
+def run_tracking(video_path: str, out: Path, config: dict, work_dir: Path | None = None,
+                 start_s: float = 0.0, end_s: float | None = None, tracker=None, meta: dict | None = None) -> None:
+    """Track one video into ``out`` (resumes from finished chunks)."""
+    out.mkdir(parents=True, exist_ok=True)
+    meta = meta or video_metadata(video_path)
+    settings = tracking_settings(config, start_s, end_s)
+    settings_path = out / "tracking_settings.json"
+    if settings_path.exists() and json.loads(settings_path.read_text()) != settings:
+        raise SettingsMismatch(f"{out} holds tracking from different settings or range; use a new output directory")
+    (out / "video_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+    if tracker is None:
+        from behavision.pipeline.inactivity import MouseTracker
+
+        tracker = MouseTracker(config)
+    title = Path(video_path).stem
+    work = work_dir or (Path(os.environ["TMPDIR"]) / f"behavision_{title}" if os.environ.get("TMPDIR")
+                        else out / "_work")
+    started = time.monotonic()
+    tracker.track(video_path, out, work, start_s, end_s, log=log)
+    log(f"Tracking finished in {(time.monotonic() - started) / 60:.1f} min")
+
+
+def write_analysis(out: Path, config: dict, title: str, cohort_threshold: float | None = None,
+                   write: bool = True) -> dict:
+    """Analyze ``out/tracking.csv``; with ``write``, save tables, summary, QC and the overview plot."""
+    from behavision.behavior.activity import analyze
+    from behavision.visualization.activity_report import plot_overview
+
+    meta = json.loads((out / "video_meta.json").read_text())
+    tracking = pd.read_csv(out / "tracking.csv")
+    result = analyze(tracking, meta["fps"], config, cohort_threshold=cohort_threshold)
+    result["tracking"] = tracking
+    if not write:
+        return result
+    (out / "run_config.json").write_text(json.dumps(config, indent=2) + "\n")
+    chunks = pd.read_csv(out / "tracking_chunks.csv") if (out / "tracking_chunks.csv").exists() else pd.DataFrame()
+    summary = {"video": meta["video_path"], **result["summary"]}
+    result["timeline"].to_csv(out / "timeline.csv", index=False)
+    result["bouts"].to_csv(out / "inactive_bouts.csv", index=False)
+    result["sensitivity"].to_csv(out / "sensitivity.csv", index=False)
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    qc = quality_report(tracking, chunks, result, config)
+    (out / "qc.json").write_text(json.dumps(qc, indent=2) + "\n")
+    plot_overview(result["timeline"], result["summary"], out / "activity_overview.png", title)
+    log(f"{title}: inactive {summary['inactive_s'] / 60:.1f} min in {summary['bouts']} bouts "
+        f"({summary['inactive_fraction_of_observed']} of observed time); uncertain {summary['uncertain_s']:.0f} s")
+    for warning in qc["warnings"]:
+        log(f"QC warning: {warning}")
+    return result
+
+
+def write_reports(video_path: str, out: Path, config: dict, title: str, result: dict,
+                  review: bool = True, annotated: bool = True) -> None:
+    """Review page with sample clips and/or the annotated video (both need the video file)."""
+    from behavision.visualization.activity_report import write_annotated_video, write_review
+
+    if review:
+        page = write_review(video_path, result["timeline"], result["tracking"], result["bouts"], out, config, title)
+        log(f"Review page: {page}")
+    if annotated:
+        write_annotated_video(video_path, result["timeline"], result["tracking"], out / "annotated.mp4")
+        log(f"Annotated video: {out / 'annotated.mp4'}")
+
+
 def preview(video_path: str, out_dir: Path, config: dict) -> Path:
     """Exclusion regions and chosen detection on frames across the video."""
     import cv2
@@ -132,55 +201,23 @@ def main(argv=None) -> int:
         return 0
 
     meta = video_metadata(args.video)
-    (out / "video_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     log(f"{title}: {meta['frame_count']} frames, {meta['fps']:.3f} fps, {meta['width']}x{meta['height']}, "
         f"{meta['duration_s'] / 60:.1f} min")
-
     if "track" in stages:
-        settings = tracking_settings(config, args.start_s, args.end_s)
-        settings_path = out / "tracking_settings.json"
-        if settings_path.exists() and json.loads(settings_path.read_text()) != settings:
-            parser.exit(2, f"{out} holds tracking from different settings or range; use a new --out directory\n")
-        settings_path.write_text(json.dumps(settings, indent=2) + "\n")
-        from behavision.pipeline.inactivity import MouseTracker
-
-        work = args.work_dir or (Path(os.environ["TMPDIR"]) / f"behavision_{title}" if os.environ.get("TMPDIR")
-                                 else out / "_work")
-        started = time.monotonic()
-        MouseTracker(config).track(args.video, out, work, args.start_s, args.end_s, log=log)
-        log(f"Tracking finished in {(time.monotonic() - started) / 60:.1f} min")
-
+        try:
+            run_tracking(args.video, out, config, args.work_dir, args.start_s, args.end_s, meta=meta)
+        except SettingsMismatch as error:
+            parser.exit(2, f"{error}\n")
+    else:
+        (out / "video_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     if "analyze" in stages or "review" in stages:
         if not (out / "tracking.csv").exists():
             parser.exit(2, f"{out / 'tracking.csv'} not found; run the track stage first\n")
-        tracking = pd.read_csv(out / "tracking.csv")
-        (out / "run_config.json").write_text(json.dumps(config, indent=2) + "\n")
-        from behavision.behavior.activity import analyze
-        from behavision.visualization.activity_report import plot_overview, write_annotated_video, write_review
-
-        result = analyze(tracking, meta["fps"], config)
-        if "analyze" in stages:
-            chunks = pd.read_csv(out / "tracking_chunks.csv") if (out / "tracking_chunks.csv").exists() else pd.DataFrame()
-            summary = {"video": meta["video_path"], **result["summary"]}
-            result["timeline"].to_csv(out / "timeline.csv", index=False)
-            result["bouts"].to_csv(out / "inactive_bouts.csv", index=False)
-            result["sensitivity"].to_csv(out / "sensitivity.csv", index=False)
-            (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-            qc = quality_report(tracking, chunks, result, config)
-            (out / "qc.json").write_text(json.dumps(qc, indent=2) + "\n")
-            plot_overview(result["timeline"], result["summary"], out / "activity_overview.png", title)
-            log(f"Inactive {summary['inactive_s'] / 60:.1f} min in {summary['bouts']} bouts "
-                f"({summary['inactive_fraction_of_observed']} of observed time); uncertain {summary['uncertain_s']:.0f} s")
-            for warning in qc["warnings"]:
-                log(f"QC warning: {warning}")
-        if "review" in stages:
-            page = write_review(args.video, result["timeline"], tracking, result["bouts"], out, config, title)
-            log(f"Review page: {page}")
-        if args.annotated_video:
-            write_annotated_video(args.video, result["timeline"], tracking, out / "annotated.mp4")
-            log(f"Annotated video: {out / 'annotated.mp4'}")
+        result = write_analysis(out, config, title, write="analyze" in stages)
+        if "review" in stages or args.annotated_video:
+            write_reports(args.video, out, config, title, result,
+                          review="review" in stages, annotated=args.annotated_video)
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

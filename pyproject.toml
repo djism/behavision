@@ -28,6 +28,7 @@ tracking = [
 [project.scripts]
 behavision-run = "behavision.cli:main"
 behavision-combine = "behavision.aggregate:main"
+behavision-batch = "behavision.batch.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
