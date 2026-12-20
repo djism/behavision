@@ -103,7 +103,8 @@ def read_ethovision(path: Path) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def ethovision_comparison(summaries: pd.DataFrame, results: Path, ethovision: dict[str, Path]) -> pd.DataFrame:
+def ethovision_comparison(summaries: pd.DataFrame, results: Path, ethovision: dict[str, Path],
+                          side_cm: float = 40.0) -> pd.DataFrame:
     rows = []
     for cohort, path in ethovision.items():
         ev = read_ethovision(path)
@@ -124,6 +125,9 @@ def ethovision_comparison(summaries: pd.DataFrame, results: Path, ethovision: di
     out = pd.DataFrame(rows)
     if len(out):
         out["total_ratio_ours_over_ev"] = (out["ours_total_cm"] / out["ethovision_total_cm"]).round(3)
+        # Arena side that would make our total distance equal EthoVision's. If it is
+        # the same for every animal, it estimates the real arena size.
+        out["arena_side_cm_implied_by_ev"] = (side_cm / out["total_ratio_ours_over_ev"]).round(1)
     return out
 
 
@@ -159,7 +163,8 @@ def combine(manifest: pd.DataFrame, results: Path, of: dict, ethovision: dict[st
         ("Smoothing", f"centred rolling median of {of['smooth_samples']} samples; gaps up to {of['max_gap_s']} s interpolated"),
         ("Distance in zone", "step length credited to the zone of the later sample"),
     ], columns=["setting", "value"])
-    comparison = ethovision_comparison(summary, results, ethovision)
+    comparison = ethovision_comparison(summary, results, ethovision, of["side_cm"])
+    (results / "README.txt").write_text(README)
     path = results / out_name
     with pd.ExcelWriter(path) as writer:
         summary.to_excel(writer, sheet_name="Summary", index=False)
@@ -171,6 +176,29 @@ def combine(manifest: pd.DataFrame, results: Path, of: dict, ethovision: dict[st
         report.raster_figure(cohort_tracks, results / cohort / f"{cohort}_zone_raster.png", f"{cohort}: zone over time")
     log(f"Spreadsheet: {path} ({len(summary)} animals)")
     return path
+
+
+README = """Open-field results (Behavision)
+
+One folder per animal: <cohort>/<cohort>_Trial<NN>_<animal>/  (trial numbers as in the original videos)
+  positions.csv      every sample (10 per second): time_s, x/y in pixels and cm, zone, corner, step and speed
+  corner_bouts.csv   each stay in a corner: corner, entry_s, exit_s, duration_s, distance_cm
+  time_bins.csv      distance and time per zone in 5-minute bins
+  summary.json       all totals for the animal
+  trajectory.png     path on the video and in arena coordinates, zones shaded
+  zone_raster.png    zone over time
+  annotated.mp4      the video with zones, body-centre trail and current zone
+  arena_zones.png    the detected arena floor and zones on the background (check these)
+  arena.json         arena corners in pixels; tracking.csv raw tracking output
+<cohort>/<cohort>_zone_raster.png   zone over time, all animals of the cohort
+
+Spreadsheet sheets: Summary (one row per animal), Corner bouts, 5-min bins,
+EthoVision comparison, Settings (zone definitions and parameters).
+
+Zones are mutually exclusive: corner (4 squares) > center (central square) > periphery (rest).
+Distances are in cm assuming the arena side in Settings; if the real size differs,
+all distances scale by (real side / assumed side). Times and bouts do not change.
+"""
 
 
 def main(argv=None) -> int:
