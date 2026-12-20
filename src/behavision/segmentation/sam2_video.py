@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,8 +19,16 @@ class SAM2VideoSegmenter:
         self,
         model_id: str = "facebook/sam2.1-hiera-tiny",
         device: str | None = None,
+        offload: bool | None = None,
     ):
         self.device = device or self._get_device()
+        # Offload frames/state to CPU to save GPU memory (results are the same
+        # either way; on Apple silicon turning it off was not faster).
+        # BEHAVISION_SAM2_OFFLOAD=0 turns it off.
+        env = os.environ.get("BEHAVISION_SAM2_OFFLOAD")
+        if offload is None:
+            offload = env != "0" if env is not None else True
+        self.offload = offload
 
         print(
             f"Loading SAM2 video predictor on device: "
@@ -48,8 +57,8 @@ class SAM2VideoSegmenter:
     ):
         return self.predictor.init_state(
             video_path=video_path,
-            offload_video_to_cpu=True,
-            offload_state_to_cpu=True,
+            offload_video_to_cpu=self.offload,
+            offload_state_to_cpu=self.offload,
         )
 
     def add_box(

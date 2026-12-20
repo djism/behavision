@@ -29,6 +29,7 @@ tracking = [
 behavision-run = "behavision.cli:main"
 behavision-combine = "behavision.aggregate:main"
 behavision-batch = "behavision.batch.cli:main"
+behavision-openfield = "behavision.open_field.run:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -21,6 +21,9 @@ DEFAULTS = {
         "redetect_stride": 10,
         "failure_frames": 5,
         "max_recoveries": 30,
+        # Track this many frames per second (every round(fps / target_fps)-th
+        # frame); null tracks every frame.
+        "target_fps": None,
     },
     "activity": {
         "blur_kernel": 5,
@@ -59,10 +62,12 @@ def _merge(base: dict, override: dict) -> dict:
     return base
 
 
-def load_config(path: str | Path | None) -> dict:
+def load_config(path: str | Path | None, extra_sections: tuple[str, ...] = ()) -> dict:
+    """Defaults merged with the YAML file; ``extra_sections`` are passed through unchecked."""
     config = copy.deepcopy(DEFAULTS)
     if path is None:
         return config
     with open(path, encoding="utf-8") as handle:
         override = yaml.safe_load(handle) or {}
-    return _merge(config, override)
+    extras = {k: override.pop(k) for k in extra_sections if k in override}
+    return {**_merge(config, override), **extras}

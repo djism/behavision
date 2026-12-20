@@ -1,0 +1,30 @@
+# Open field: one black mouse on a white square arena floor, camera from above.
+# Zones and arena geometry are analysis settings (see the open_field section),
+# so they can change later without re-tracking.
+
+detection:
+  prompt: black mouse
+  box_threshold: 0.25
+  text_threshold: 0.2
+
+tracking:
+  chunk_size: 300
+  reseed_min_confidence: 0.5
+  reseed_max_iou: 0.3
+  redetect_stride: 5
+  failure_frames: 5
+  max_recoveries: 30
+  # Same sampling for every cohort: 30 fps videos use every 3rd frame,
+  # 10 fps videos every frame.
+  target_fps: 10
+
+open_field:
+  # Inner floor side length in cm. PROVISIONAL until the lab confirms it.
+  side_cm: 40.0
+  # Zones as drawn by the lab: central square = 50% of the side;
+  # corner squares = 1/6 of the side.
+  center_fraction: 0.5
+  corner_fraction: 0.1667
+  max_gap_s: 1.0
+  smooth_samples: 3
+  bin_s: 300

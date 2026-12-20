@@ -28,6 +28,24 @@ def mask_box(mask) -> tuple[float, float, float, float] | None:
     return float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)
 
 
+def body_center(mask) -> tuple[float, float]:
+    """Centroid of the mask without thin parts (the tail).
+
+    A morphological opening with a disk about a third of the body width
+    removes the tail but keeps the body; the largest remaining blob is the
+    body. Falls back to the whole mask when the opening removes everything.
+    """
+    m = mask.astype(np.uint8)
+    size = int(0.3 * np.sqrt(m.sum())) | 1
+    opened = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)))
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(opened)
+    if count < 2:
+        ys, xs = np.nonzero(m)
+        return float(xs.mean()), float(ys.mean())
+    biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return float(centroids[biggest][0]), float(centroids[biggest][1])
+
+
 def box_iou(a, b) -> float:
     w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
     h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
@@ -106,22 +124,28 @@ class MouseTracker:
         prev_gray = prev_mask = prev_image = None
         areas: list[int] = []
         size = cfg_t["chunk_size"]
-        starts = range(first, last, size)
-        log(f"Tracking frames {first}-{last - 1} at {fps:.3f} fps in {len(starts)} chunks")
+        # Track every `step`-th frame so videos recorded at different rates are
+        # sampled at the same rate (target_fps); None keeps every frame.
+        step = max(1, round(fps / cfg_t["target_fps"])) if cfg_t.get("target_fps") else 1
+        starts = range(first, last, size * step)
+        log(f"Tracking frames {first}-{last - 1} at {fps:.3f} fps"
+            + (f", every {step} frames ({fps / step:.2f} per s)" if step > 1 else "") + f" in {len(starts)} chunks")
 
         try:
             for k, chunk_start in enumerate(starts):
-                chunk_end = min(chunk_start + size, last)
-                images = []
-                for _ in range(chunk_end - chunk_start):
+                chunk_end = min(chunk_start + size * step, last)
+                images, frame_ids = [], []
+                for index in range(chunk_start, chunk_end):
                     frame = reader.read_frame()
                     if frame is None:
                         break
-                    images.append(frame.image)
+                    if (index - first) % step == 0:
+                        images.append(frame.image)
+                        frame_ids.append(index)
                 if not images:
                     log(f"Video ended early at frame {chunk_start}")
                     break
-                chunk_end = chunk_start + len(images)
+                chunk_end = frame_ids[-1] + 1
                 grays = [cv2.GaussianBlur(cv2.cvtColor(i, cv2.COLOR_BGR2GRAY), (kernel, kernel), 0) for i in images]
                 info_path = chunk_dir / f"chunk_{k:05d}.json"
                 if info_path.exists():
@@ -133,7 +157,7 @@ class MouseTracker:
                     log(f"Chunk {k + 1}/{len(starts)} already done; skipped")
                 else:
                     rows, prev_mask, info = self._track_chunk(
-                        images, grays, chunk_start, fps, prev_image, prev_gray, prev_mask, areas,
+                        images, grays, frame_ids, fps, prev_image, prev_gray, prev_mask, areas,
                         work_dir / f"chunk_{k:05d}")
                     _write_atomic(chunk_dir / f"chunk_{k:05d}.csv", lambda p: pd.DataFrame(rows).to_csv(p, index=False))
                     _write_atomic(chunk_dir / f"chunk_{k:05d}_last.npz", lambda p: _save_mask(p, prev_mask))
@@ -217,11 +241,11 @@ class MouseTracker:
                 return masks, bad[0]
         return masks, None
 
-    def _track_chunk(self, images, grays, chunk_start, fps, prev_image, prev_gray, prev_mask, areas, work):
+    def _track_chunk(self, images, grays, frame_ids, fps, prev_image, prev_gray, prev_mask, areas, work):
         cfg_t, cfg_a = self.config["tracking"], self.config["activity"]
         kind, offset, seed, info = self._seed(images, prev_mask, areas)
         info.update(seed=kind, recoveries=0)
-        rows = [{"frame": chunk_start + i, "time_s": (chunk_start + i) / fps, "tracked": False} for i in range(len(images))]
+        rows = [{"frame": f, "time_s": f / fps, "tracked": False} for f in frame_ids]
         masks = {}
         if kind != "none":
             # Mask seeds use the previous chunk's last frame as SAM2 frame 0.
@@ -261,7 +285,9 @@ class MouseTracker:
                 if area == 0:
                     continue
                 ys, xs = np.nonzero(mask)
+                bx, by = body_center(mask)
                 rows[local].update(tracked=True, mask_area=area, x=round(float(xs.mean()), 2), y=round(float(ys.mean()), 2),
+                                   body_x=round(bx, 2), body_y=round(by, 2),
                                    **dict(zip(("box_x1", "box_y1", "box_x2", "box_y2"), mask_box(mask))))
                 areas.append(area)
         last_mask = masks.get(len(images) - 1)

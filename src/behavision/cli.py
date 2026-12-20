@@ -42,7 +42,8 @@ def video_metadata(video_path: str) -> dict:
 
 
 def tracking_settings(config: dict, start_s, end_s) -> dict:
-    return {**{k: config[k] for k in TRACKING_KEYS},
+    tracking = {k: v for k, v in config["tracking"].items() if not (k == "target_fps" and v is None)}
+    return {**{k: config[k] for k in TRACKING_KEYS}, "tracking": tracking,
             "activity": {k: config["activity"][k] for k in TRACKING_ACTIVITY_KEYS},
             "start_s": start_s, "end_s": end_s}
 
@@ -192,7 +193,7 @@ def main(argv=None) -> int:
     if not Path(args.video).is_file():
         parser.error(f"video not found: {args.video}")
 
-    config = load_config(args.config)
+    config = load_config(args.config, extra_sections=("open_field",))
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     title = Path(args.video).stem

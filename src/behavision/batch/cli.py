@@ -152,7 +152,7 @@ def main(argv=None) -> int:
     if getattr(args, "videos", None) is not None and not args.videos.is_dir():
         parser.error(f"video folder not found: {args.videos}")
     args.results.mkdir(parents=True, exist_ok=True)
-    config = load_config(args.config) if getattr(args, "config", None) else None
+    config = load_config(args.config, extra_sections=("open_field",)) if getattr(args, "config", None) else None
 
     if args.command == "status":
         rows = status(args.videos, args.results, args.verify, args.max_attempts)
