@@ -85,7 +85,7 @@ def trajectory_figure(bg: np.ndarray, track: pd.DataFrame, arena, settings: dict
 def raster_figure(tracks: dict[str, pd.DataFrame], path: Path, title: str) -> None:
     """One row per animal; colour = zone at each moment (center / periphery / corner)."""
     names = list(tracks)
-    fig, ax = plt.subplots(figsize=(12, 0.42 * len(names) + 1.4))
+    fig, ax = plt.subplots(figsize=(12, 0.42 * len(names) + 1.2))
     for row, name in enumerate(names):
         t = tracks[name]
         dt = float(np.median(np.diff(t["time_s"]))) if len(t) > 1 else 0.1
@@ -104,9 +104,9 @@ def raster_figure(tracks: dict[str, pd.DataFrame], path: Path, title: str) -> No
     for spine in ("top", "right", "left"):
         ax.spines[spine].set_visible(False)
     handles = [plt.Rectangle((0, 0), 1, 1, fc=ZONE_HEX[z]) for z in ("center", "periphery", "corner")]
-    ax.legend(handles, ["Center", "Periphery", "Corner"], ncol=3, loc="upper center",
-              bbox_to_anchor=(0.5, -0.5 / max(len(names), 1) - 0.12), frameon=False, fontsize=9)
-    ax.set_title(title, fontsize=11)
+    ax.legend(handles, ["Center", "Periphery", "Corner"], ncol=3, loc="lower right",
+              bbox_to_anchor=(1.0, 1.0), frameon=False, fontsize=9, borderaxespad=0.2)
+    ax.set_title(title, fontsize=11, loc="left")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
