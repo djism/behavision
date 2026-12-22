@@ -21,7 +21,7 @@ ZONES = ("center", "periphery", "corner")
 CORNERS = ("top_left", "top_right", "bottom_right", "bottom_left")
 
 DEFAULTS = {
-    "side_cm": 40.0,  # inner floor side; set to the lab's measured value
+    "side_cm": 43.0,  # inner floor side, measured by the lab
     "center_fraction": 0.5,  # central square = 50% of the side (25% of the floor area)
     "corner_fraction": 1 / 6,  # corner squares = 1/6 of the side
     "max_gap_s": 1.0,  # untracked gaps up to this long are interpolated

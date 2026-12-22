@@ -44,6 +44,10 @@ def get_arena(video: str, out: Path, of: dict) -> Arena:
     path = out / "arena.json"
     if path.exists():
         saved = json.loads(path.read_text())
+        if saved.get("side_cm") != of["side_cm"]:
+            # Corners are in pixels and stay valid; only the cm scale changes.
+            saved["side_cm"] = of["side_cm"]
+            path.write_text(json.dumps(saved, indent=2, default=float) + "\n")
         return Arena(np.array(saved["corners_px"], float), of["side_cm"], saved.get("method", "auto"))
     bg = background(video)
     cv2.imwrite(str(out / "background.png"), bg)
